@@ -1,0 +1,76 @@
+--- a/lwlib/lw_expr.c
++++ b/lwlib/lw_expr.c
+@@ -23,6 +23,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <ctype.h>
++#include <stdint.h>
+ 
+ #include "lw_alloc.h"
+ #include "lw_expr.h"
+@@ -612,6 +613,56 @@
+ 
+ void lw_expr_simplify_l(lw_expr_t E, void *priv);
+ 
++/* A common relocatable address is a sum of distinct unresolved line lengths.
++   Prove that no pair can be like terms without the quadratic general scan.
++   Any composite/variable term or duplicate falls back to that original scan. */
++static int lw_expr_distinct_specials(lw_expr_t E)
++{
++	struct lw_expr_opers *o;
++	lw_expr_t *slots;
++	size_t count = 0, size = 16, i;
++	int distinct = 1;
++
++	for (o = E -> operands; o; o = o -> next)
++	{
++		if (o -> p -> type == lw_expr_type_int)
++			continue;
++		if (o -> p -> type != lw_expr_type_special)
++			return 0;
++		count++;
++	}
++	/* Small lists need no allocation and remain on the general path. */
++	if (count < 16)
++		return 0;
++	while (size / 2 < count)
++		size *= 2;
++	slots = lw_alloc(size * sizeof(*slots));
++	memset(slots, 0, size * sizeof(*slots));
++	for (o = E -> operands; o; o = o -> next)
++	{
++		lw_expr_t p = o -> p;
++		uintptr_t hash;
++		if (p -> type == lw_expr_type_int)
++			continue;
++		hash = ((uintptr_t)p -> value2 >> 3) ^ (unsigned)p -> value;
++		hash ^= hash >> 11;
++		i = hash & (size - 1);
++		while (slots[i])
++		{
++			if (slots[i] -> value == p -> value && slots[i] -> value2 == p -> value2)
++			{
++				distinct = 0;
++				goto done;
++			}
++			i = (i + 1) & (size - 1);
++		}
++		slots[i] = p;
++	}
++ done:
++	lw_free(slots);
++	return distinct;
++}
++
+ void lw_expr_simplify_go(lw_expr_t E, void *priv)
+ {
+ 	struct lw_expr_opers *o;
+@@ -968,7 +1019,7 @@
+ 		lw_expr_simplify_sortconstfirst(E);
+ 	
+ 	// look for like terms and collect them together
+-	if (E -> value == lw_expr_oper_plus)
++	if (E -> value == lw_expr_oper_plus && !lw_expr_distinct_specials(E))
+ 	{
+ 		struct lw_expr_opers *o2;
+ 		for (o = E -> operands; o; o = o -> next)

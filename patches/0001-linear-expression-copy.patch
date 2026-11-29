@@ -1,0 +1,107 @@
+--- a/lwlib/lw_expr.c
++++ b/lwlib/lw_expr.c
+@@ -144,7 +144,7 @@
+ lw_expr_t lw_expr_copy(lw_expr_t E)
+ {
+ 	lw_expr_t r;
+-	struct lw_expr_opers *o;
++	struct lw_expr_opers *o, **tail;
+ 	
+ 	if (!E)
+ 		return NULL;
+@@ -154,9 +154,14 @@
+ 	
+ 	if (E -> type == lw_expr_type_var)
+ 		r -> value2 = lw_strdup(E -> value2);
++	/* Keep operand order without rescanning the growing list for every copy. */
++	tail = &r -> operands;
+ 	for (o = E -> operands; o; o = o -> next)
+ 	{
+-		lw_expr_add_operand(r, o -> p);
++		*tail = lw_alloc(sizeof(struct lw_expr_opers));
++		(*tail) -> p = lw_expr_copy(o -> p);
++		(*tail) -> next = NULL;
++		tail = &(*tail) -> next;
+ 	}
+ 	
+ 	return r;
+@@ -906,53 +911,34 @@
+ 		return;
+ 	}
+ 
+-	if (E -> value == lw_expr_oper_plus)
+-	{
+-		lw_expr_t e1;
+-		int cval = 0;
+-		
+-		e1 = lw_expr_create();
+-		e1 -> operands = E -> operands;
+-		E -> operands = 0;
+-		
+-		for (o = e1 -> operands; o; o = o -> next)
+-		{
++	if (E -> value == lw_expr_oper_plus || E -> value == lw_expr_oper_times)
++	{
++		/* Retain owned nonconstant nodes in order instead of repeatedly
++		   deep-copying a growing list and then destroying the originals. */
++		struct lw_expr_opers **tail = &E -> operands;
++		int identity = E -> value == lw_expr_oper_plus ? 0 : 1;
++		int cval = identity;
++		while (*tail)
++		{
++			o = *tail;
+ 			if (o -> p -> type == lw_expr_type_int)
+-				cval += o -> p -> value;
++			{
++				if (E -> value == lw_expr_oper_plus)
++					cval += o -> p -> value;
++				else
++					cval *= o -> p -> value;
++				*tail = o -> next;
++				lw_expr_destroy(o -> p);
++				lw_free(o);
++			}
+ 			else
+-				lw_expr_add_operand(E, o -> p);
+-		}
+-		lw_expr_destroy(e1);
+-		if (cval)
+-		{
+-			e1 = lw_expr_build(lw_expr_type_int, cval);
+-			lw_expr_add_operand(E, e1);
+-			lw_expr_destroy(e1);
+-		}
+-	}
+-
+-	if (E -> value == lw_expr_oper_times)
+-	{
+-		lw_expr_t e1;
+-		int cval = 1;
+-		
+-		e1 = lw_expr_create();
+-		e1 -> operands = E -> operands;
+-		E -> operands = 0;
+-		
+-		for (o = e1 -> operands; o; o = o -> next)
+-		{
+-			if (o -> p -> type == lw_expr_type_int)
+-				cval *= o -> p -> value;
+-			else
+-				lw_expr_add_operand(E, o -> p);
+-		}
+-		lw_expr_destroy(e1);
+-		if (cval != 1)
+-		{
+-			e1 = lw_expr_build(lw_expr_type_int, cval);
+-			lw_expr_add_operand(E, e1);
+-			lw_expr_destroy(e1);
++				tail = &o -> next;
++		}
++		if (cval != identity)
++		{
++			*tail = lw_alloc(sizeof(struct lw_expr_opers));
++			(*tail) -> p = lw_expr_build(lw_expr_type_int, cval);
++			(*tail) -> next = NULL;
+ 		}
+ 	}
+ 

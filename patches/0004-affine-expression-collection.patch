@@ -1,0 +1,255 @@
+--- a/lwlib/lw_expr.c
++++ b/lwlib/lw_expr.c
+@@ -613,54 +613,128 @@
+ 
+ void lw_expr_simplify_l(lw_expr_t E, void *priv);
+ 
+-/* A common relocatable address is a sum of distinct unresolved line lengths.
+-   Prove that no pair can be like terms without the quadratic general scan.
+-   Any composite/variable term or duplicate falls back to that original scan. */
+-static int lw_expr_distinct_specials(lw_expr_t E)
++/* Collect only affine atoms; leave the general algebraic simplifier in charge
++   of products of unknowns and other operators.  Slots identify terms, but the
++   original list determines output order (including first occurrence). */
++static lw_expr_t lw_expr_affine_atom(lw_expr_t p, int *coef)
+ {
+-	struct lw_expr_opers *o;
+-	lw_expr_t *slots;
+-	size_t count = 0, size = 16, i;
+-	int distinct = 1;
++	*coef = 1;
++	if (p -> type == lw_expr_type_oper && p -> value == lw_expr_oper_times)
++	{
++		struct lw_expr_opers *o = p -> operands;
++		if (!o || o -> p -> type != lw_expr_type_int || !o -> next || o -> next -> next)
++			return NULL;
++		*coef = o -> p -> value;
++		p = o -> next -> p;
++	}
++	return p -> type == lw_expr_type_special || p -> type == lw_expr_type_var ? p : NULL;
++}
++
++static int lw_expr_collect_affine(lw_expr_t E)
++{
++	struct affine_slot {
++		lw_expr_t atom;
++		struct lw_expr_opers *first;
++		int coefficient;
++	} *slots;
++	struct lw_expr_opers *o, **link;
++	size_t count = 0, size = 16, i, n = 0;
++	struct affine_slot **terms;
++	int coef;
+ 
++	/* Validate before changing anything: nonaffine sums retain the old path. */
+ 	for (o = E -> operands; o; o = o -> next)
+ 	{
+ 		if (o -> p -> type == lw_expr_type_int)
+ 			continue;
+-		if (o -> p -> type != lw_expr_type_special)
++		if (!lw_expr_affine_atom(o -> p, &coef))
+ 			return 0;
+ 		count++;
+ 	}
+-	/* Small lists need no allocation and remain on the general path. */
+-	if (count < 16)
+-		return 0;
++	if (!count)
++		return 1;
++	terms = lw_alloc(count * sizeof(*terms));
+ 	while (size / 2 < count)
+ 		size *= 2;
+ 	slots = lw_alloc(size * sizeof(*slots));
+ 	memset(slots, 0, size * sizeof(*slots));
+ 	for (o = E -> operands; o; o = o -> next)
+ 	{
+-		lw_expr_t p = o -> p;
++		lw_expr_t p;
+ 		uintptr_t hash;
+-		if (p -> type == lw_expr_type_int)
++		if (o -> p -> type == lw_expr_type_int)
+ 			continue;
+-		hash = ((uintptr_t)p -> value2 >> 3) ^ (unsigned)p -> value;
++		p = lw_expr_affine_atom(o -> p, &coef);
++		if (p -> type == lw_expr_type_var)
++		{
++			const unsigned char *s = p -> value2;
++			hash = 5381;
++			while (*s)
++				hash = hash * 33 + *s++;
++		}
++		else
++			hash = ((uintptr_t)p -> value2 >> 3) ^ (unsigned)p -> value;
+ 		hash ^= hash >> 11;
+ 		i = hash & (size - 1);
+-		while (slots[i])
++		while (slots[i].atom)
++		{
++			lw_expr_t a = slots[i].atom;
++			if (a -> type == p -> type &&
++			    (p -> type == lw_expr_type_var ? !strcmp(a -> value2, p -> value2) :
++			     a -> value == p -> value && a -> value2 == p -> value2))
++				break;
++			i = (i + 1) & (size - 1);
++		}
++		if (!slots[i].atom)
++			slots[i].atom = p;
++		/* Pairwise collection removes a canceled prefix. A later occurrence
++		   must keep its later position, not resurrect the canceled position. */
++		if (slots[i].coefficient == 0)
++			slots[i].first = o;
++		slots[i].coefficient += coef;
++		terms[n++] = &slots[i];
++	}
++	/* Keep every atom alive through lookup. Only now remove superseded nodes
++	   and rewrite survivors, in list order, without further hash lookups. */
++	n = 0;
++	link = &E -> operands;
++	while ((o = *link))
++	{
++		struct affine_slot *slot;
++		lw_expr_t atom, term, c;
++		if (o -> p -> type == lw_expr_type_int)
+ 		{
+-			if (slots[i] -> value == p -> value && slots[i] -> value2 == p -> value2)
++			link = &o -> next;
++			continue;
++		}
++		slot = terms[n++];
++		if (slot -> coefficient == 0 || slot -> first != o)
++		{
++			*link = o -> next;
++			lw_expr_destroy(o -> p);
++			lw_free(o);
++			continue;
++		}
++		atom = lw_expr_affine_atom(o -> p, &coef);
++		if (coef != slot -> coefficient)
++		{
++			coef = slot -> coefficient;
++			if (coef == 1)
++				term = lw_expr_copy(atom);
++			else
+ 			{
+-				distinct = 0;
+-				goto done;
++				c = lw_expr_build(lw_expr_type_int, coef);
++				term = lw_expr_build(lw_expr_type_oper, lw_expr_oper_times, c, atom);
++				lw_expr_destroy(c);
+ 			}
+-			i = (i + 1) & (size - 1);
++			lw_expr_destroy(o -> p);
++			o -> p = term;
+ 		}
+-		slots[i] = p;
++		link = &o -> next;
+ 	}
+- done:
++	lw_free(terms);
+ 	lw_free(slots);
+-	return distinct;
++	return 1;
+ }
+ 
+ void lw_expr_simplify_go(lw_expr_t E, void *priv)
+@@ -706,23 +780,11 @@
+ 			lw_expr_destroy(te);
+ 		else if (te)
+ 		{
+-			for (o = E -> operands; o; o = o -> next)
+-				lw_expr_destroy(o -> p);
++			/* Handler results are owned expressions: move, do not copy twice. */
+ 			if (E -> type == lw_expr_type_var)
+ 				lw_free(E -> value2);
+ 			*E = *te;
+-			E -> operands = NULL;
+-	
+-			if (te -> type == lw_expr_type_var)
+-				E -> value2 = lw_strdup(te -> value2);
+-			for (o = te -> operands; o; o = o -> next)
+-			{
+-				lw_expr_t xxx;
+-				xxx = lw_expr_copy(o -> p);
+-				lw_expr_add_operand(E, xxx);
+-				lw_expr_destroy(xxx);
+-			}
+-			lw_expr_destroy(te);
++			lw_free(te);
+ 			goto again;
+ 		}
+ 		return;
+@@ -739,20 +801,11 @@
+ 			lw_expr_destroy(te);
+ 		else if (te)
+ 		{
+-			for (o = E -> operands; o; o = o -> next)
+-				lw_expr_destroy(o -> p);
++			/* Handler results are owned expressions: move, do not copy twice. */
+ 			if (E -> type == lw_expr_type_var)
+ 				lw_free(E -> value2);
+ 			*E = *te;
+-			E -> operands = NULL;
+-	
+-			if (te -> type == lw_expr_type_var)
+-				E -> value2 = lw_strdup(te -> value2);
+-			for (o = te -> operands; o; o = o -> next)
+-			{
+-				lw_expr_add_operand(E, lw_expr_copy(o -> p));
+-			}
+-			lw_expr_destroy(te);
++			lw_free(te);
+ 			goto again;
+ 		}
+ 		return;
+@@ -1019,7 +1072,7 @@
+ 		lw_expr_simplify_sortconstfirst(E);
+ 	
+ 	// look for like terms and collect them together
+-	if (E -> value == lw_expr_oper_plus && !lw_expr_distinct_specials(E))
++	if (E -> value == lw_expr_oper_plus && !lw_expr_collect_affine(E))
+ 	{
+ 		struct lw_expr_opers *o2;
+ 		for (o = E -> operands; o; o = o -> next)
+@@ -1174,6 +1227,7 @@
+ 	if (E -> value == lw_expr_oper_times)
+ 	{
+ 		lw_expr_t t1;
++		struct lw_expr_opers **tail;
+ 		lw_expr_t E2;
+ 		lw_expr_t E3;
+ 		if (E -> operands && E -> operands -> next && !(E -> operands -> next -> next))
+@@ -1189,12 +1243,14 @@
+ 					lw_free(E -> operands);
+ 					E -> operands = NULL;
+ 					E -> value = lw_expr_oper_plus;
+-					
++					tail = &E -> operands;
+ 					for (o = E2 -> operands; o; o = o -> next)
+ 					{
+ 						t1 = lw_expr_build(lw_expr_type_oper, lw_expr_oper_times, E3, o -> p);
+-						lw_expr_add_operand(E, t1);
+-						lw_expr_destroy(t1);
++						*tail = lw_alloc(sizeof(**tail));
++						(*tail) -> p = t1;
++						(*tail) -> next = NULL;
++						tail = &(*tail) -> next;
+ 					}
+ 					
+ 					lw_expr_destroy(E2);
+@@ -1212,11 +1268,14 @@
+ 					lw_free(E -> operands);
+ 					E -> operands = NULL;
+ 					E -> value = lw_expr_oper_plus;
+-					
++					tail = &E -> operands;
+ 					for (o = E2 -> operands; o; o = o -> next)
+ 					{
+ 						t1 = lw_expr_build(lw_expr_type_oper, lw_expr_oper_times, E3, o -> p);
+-						lw_expr_add_operand(E, t1);
++						*tail = lw_alloc(sizeof(**tail));
++						(*tail) -> p = t1;
++						(*tail) -> next = NULL;
++						tail = &(*tail) -> next;
+ 					}
+ 					
+ 					lw_expr_destroy(E2);
