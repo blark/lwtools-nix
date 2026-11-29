@@ -50,39 +50,6 @@
               hash = "sha256-m7l+mH1IbXq9hdBMuYpT9mbwJ4XBCGR7eVxKERxesJ8=";
             };
 
-            # Fixes carried from the M6809 LLVM backend (git.sherwood.haus
-            # blark/llvm-m6809, nix/lwtools-patches). 0001, 0002, 0004 and
-            # 0005 keep lw_expr from going quadratic on large, auto-relaxed
-            # modules (pragma autobranchlength,noforwardrefmax): expression
-            # copies, address sums of distinct line lengths, affine term
-            # collection and leaf resolution. A 13,700-line Rust module
-            # assembles in under 5 s instead of over 8 minutes, to identical
-            # object bytes. 0003 makes --pragma=cescapes accept \" (C-escaped
-            # quotes, as LLVM emits them). Upstream version and hash unchanged.
-            patches = [
-              ./patches/0001-linear-expression-copy.patch
-              ./patches/0002-distinct-address-terms.patch
-              ./patches/0003-c-escaped-quote.patch
-              ./patches/0004-affine-expression-collection.patch
-              ./patches/0005-leaf-resolution-propagation.patch
-            ];
-
-            # The patches' regressions: lw_expr unit checks against lwlib, a
-            # bounded auto-relaxation run that checks the linked branch bytes
-            # (it fails on time as well as on bytes), and C-escaped strings.
-            nativeCheckInputs = [ pkgs.python3 ];
-            doCheck = true;
-            checkPhase = ''
-              runHook preCheck
-              $CC -Wall -Wextra -I lwlib ${./tests/lwtools-expressions.c} lwlib/liblw.a -o check-expressions
-              ./check-expressions
-              python3 ${./tests/lwtools-branches.py} "$PWD/lwasm/lwasm" "$PWD/lwlink/lwlink"
-              lwasm/lwasm -9 --pragma=cescapes --raw -o check-strings.bin ${./tests/assembler-strings.s}
-              printf '\042\134\000\001\177\200\377\125\252\012\015\011\010\101\042\102\000\000\034\000\000\001\005\000\000\000\042' > check-strings.expected
-              cmp check-strings.expected check-strings.bin
-              runHook postCheck
-            '';
-
             # Build every tool (including lwcc) up front; `install-all`
             # then installs all of them.
             buildFlags = [ "all" ];

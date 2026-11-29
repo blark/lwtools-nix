@@ -19,21 +19,6 @@ inputs.lwtools.url = "github:blark/lwtools-nix";
 
 Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 
-## Patches
-
-`patches/` carries five fixes from the M6809 LLVM backend (`blark/llvm-m6809`,
-`nix/lwtools-patches`), applied to the unchanged 4.25 release:
-
-- 0001, 0002, 0004, 0005: `lw_expr` stays near-linear on large modules that use
-  `pragma autobranchlength,noforwardrefmax` (expression copies, sums of distinct
-  line lengths, affine term collection, leaf resolution). A 13,700-line
-  compiler-generated module assembles in 4.7 s instead of 8 min 22 s, to the
-  same object bytes.
-- 0003: `--pragma=cescapes` accepts `\"` inside strings.
-
-The build runs their regressions (`tests/`): `lw_expr` unit checks, a bounded
-branch-relaxation run that checks the linked bytes, and C-escaped strings.
-
 ## Source
 
 The official release tarball, pinned by hash in `flake.nix` (the upstream Mercurial server has
